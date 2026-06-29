@@ -1,94 +1,88 @@
 const express = require('express');
-const router = express.Router();
-const db = require('../config/db');
-const { verifyToken, adminOnly } = require('../middleware/auth');
+const router  = express.Router();
+const Order   = require('../models/Order');
+const Cart    = require('../models/Cart');
+const Product = require('../models/Product');
+const { auth, adminAuth } = require('../middleware/auth');
 
-// ── PLACE ORDER ──
-router.post('/place', verifyToken, async (req, res) => {
-  const { name, email, phone, address, city, items, total } = req.body;
-  if (!name || !address || !items || items.length === 0)
-    return res.status(400).json({ message: 'Order details are incomplete.' });
-
-  const conn = await db.getConnection();
+// PLACE ORDER
+router.post('/place', auth, async (req, res) => {
   try {
-    await conn.beginTransaction();
+    const { items, total, address, paymentMethod } = req.body;
+    if (!items || items.length === 0) return res.status(400).json({ message: 'Order items are required.' });
 
-    // Insert order
-    const [orderResult] = await conn.query(
-      'INSERT INTO orders (user_id, total, name, email, phone, address, city) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [req.user.id, total, name, email, phone, address, city]
-    );
-    const orderId = orderResult.insertId;
-
-    // Insert order items
+    // Validate stock & build order items
+    const orderItems = [];
     for (const item of items) {
-      await conn.query(
-        'INSERT INTO order_items (order_id, product_id, quantity, price) VALUES (?, ?, ?, ?)',
-        [orderId, item.product_id, item.quantity, item.price]
-      );
-      // Reduce stock
-      await conn.query(
-        'UPDATE products SET stock = stock - ? WHERE id = ?',
-        [item.quantity, item.product_id]
-      );
+      const product = await Product.findById(item.product_id);
+      if (!product) return res.status(404).json({ message: `Product not found: ${item.product_id}` });
+      if (product.stock < item.quantity) return res.status(400).json({ message: `Not enough stock for: ${product.name}` });
+      orderItems.push({ product: product._id, name: product.name, price: product.price, quantity: item.quantity });
+      product.stock -= item.quantity;
+      await product.save();
     }
 
-    // Clear user's cart
-    await conn.query('DELETE FROM cart WHERE user_id = ?', [req.user.id]);
+    const order = await Order.create({
+      user: req.user._id,
+      items: orderItems,
+      total,
+      address,
+      paymentMethod: paymentMethod || 'cod'
+    });
 
-    await conn.commit();
-    res.status(201).json({ message: 'Order placed successfully!', orderId });
+    // Clear cart
+    await Cart.findOneAndUpdate({ user: req.user._id }, { items: [] });
+
+    res.status(201).json({ message: 'Order placed successfully!', orderId: order._id });
   } catch (err) {
-    await conn.rollback();
     res.status(500).json({ message: 'Order could not be placed.', error: err.message });
-  } finally {
-    conn.release();
   }
 });
 
-// ── MY ORDERS ──
-router.get('/my', verifyToken, async (req, res) => {
+// MY ORDERS
+router.get('/my', auth, async (req, res) => {
   try {
-    const [orders] = await db.query(
-      `SELECT o.*, GROUP_CONCAT(CONCAT(oi.quantity, 'x ', p.name) SEPARATOR ', ') as items_summary
-       FROM orders o
-       LEFT JOIN order_items oi ON o.id = oi.order_id
-       LEFT JOIN products p ON oi.product_id = p.id
-       WHERE o.user_id = ?
-       GROUP BY o.id
-       ORDER BY o.created_at DESC`,
-      [req.user.id]
-    );
+    const orders = await Order.find({ user: req.user._id }).sort({ createdAt: -1 });
     res.json(orders);
   } catch (err) {
     res.status(500).json({ message: 'Server error', error: err.message });
   }
 });
 
-// ── ALL ORDERS (Admin) ──
-router.get('/all', verifyToken, adminOnly, async (req, res) => {
+// SINGLE ORDER
+router.get('/:id', auth, async (req, res) => {
   try {
-    const [orders] = await db.query(
-      `SELECT o.*, u.name as user_name, u.email as user_email
-       FROM orders o JOIN users u ON o.user_id = u.id
-       ORDER BY o.created_at DESC`
-    );
+    const order = await Order.findById(req.params.id).populate('user', 'name email');
+    if (!order) return res.status(404).json({ message: 'Order not found.' });
+    if (order.user._id.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Access denied.' });
+    }
+    res.json(order);
+  } catch (err) {
+    res.status(500).json({ message: 'Server error', error: err.message });
+  }
+});
+
+// ALL ORDERS (Admin)
+router.get('/all/list', adminAuth, async (req, res) => {
+  try {
+    const orders = await Order.find().populate('user', 'name email').sort({ createdAt: -1 });
     res.json(orders);
   } catch (err) {
     res.status(500).json({ message: 'Server error', error: err.message });
   }
 });
 
-// ── UPDATE ORDER STATUS (Admin) ──
-router.put('/status/:id', verifyToken, adminOnly, async (req, res) => {
-  const { status } = req.body;
+// UPDATE ORDER STATUS (Admin)
+router.put('/status/:id', adminAuth, async (req, res) => {
   const validStatuses = ['pending', 'processing', 'shipped', 'delivered', 'cancelled'];
-  if (!validStatuses.includes(status))
-    return res.status(400).json({ message: 'Invalid status.' });
+  const { status } = req.body;
+  if (!validStatuses.includes(status)) return res.status(400).json({ message: 'Invalid status.' });
 
   try {
-    await db.query('UPDATE orders SET status = ? WHERE id = ?', [status, req.params.id]);
-    res.json({ message: 'Order status updated!' });
+    const order = await Order.findByIdAndUpdate(req.params.id, { status }, { new: true });
+    if (!order) return res.status(404).json({ message: 'Order not found.' });
+    res.json({ message: 'Order status updated!', order });
   } catch (err) {
     res.status(500).json({ message: 'Server error', error: err.message });
   }

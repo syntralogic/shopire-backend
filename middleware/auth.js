@@ -1,26 +1,30 @@
 const jwt = require('jsonwebtoken');
-require('dotenv').config();
+const User = require('../models/User');
 
-// ── Verify Token ──
-const verifyToken = (req, res, next) => {
-  const token = req.headers['authorization']?.split(' ')[1];
-  if (!token) return res.status(401).json({ message: 'No token found. Please login.' });
-
+const auth = async (req, res, next) => {
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = decoded;
+    const header = req.headers['authorization'];
+    if (!header || !header.startsWith('Bearer ')) {
+      return res.status(401).json({ message: 'No token provided.' });
+    }
+    const token = header.split(' ')[1];
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'shopire_secret_key');
+    const user = await User.findById(decoded.id).select('-password');
+    if (!user) return res.status(401).json({ message: 'User not found.' });
+    req.user = user;
     next();
   } catch (err) {
-    return res.status(403).json({ message: 'Token is invalid or expired.' });
+    return res.status(401).json({ message: 'Invalid or expired token.' });
   }
 };
 
-// ── Admin Only ──
-const adminOnly = (req, res, next) => {
-  if (req.user.role !== 'admin') {
-    return res.status(403).json({ message: 'Admin access only.' });
-  }
-  next();
+const adminAuth = async (req, res, next) => {
+  await auth(req, res, () => {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Admin access required.' });
+    }
+    next();
+  });
 };
 
-module.exports = { verifyToken, adminOnly };
+module.exports = { auth, adminAuth };
