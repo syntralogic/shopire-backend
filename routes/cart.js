@@ -4,13 +4,37 @@ const Cart    = require('../models/Cart');
 const Product = require('../models/Product');
 const { auth } = require('../middleware/auth');
 
+// Helper: shape cart items the way the frontend expects
+// item.id (=productId), item.product_id, item.name, item.image, item.price, item.quantity
+function shapeItems(cart, productsMap) {
+  return cart.items.map(i => {
+    const p = productsMap[i.product.toString()] || {};
+    return {
+      id: i.product.toString(),
+      product_id: i.product.toString(),
+      name: p.name || '',
+      image: p.image || '',
+      stock: p.stock ?? 0,
+      price: i.price,
+      quantity: i.quantity
+    };
+  });
+}
+
 // GET CART
 router.get('/', auth, async (req, res) => {
   try {
-    let cart = await Cart.findOne({ user: req.user._id }).populate('items.product', 'name price image stock');
-    if (!cart) return res.json({ items: [], total: 0, count: 0 });
-    const total = cart.items.reduce((sum, i) => sum + i.price * i.quantity, 0);
-    res.json({ items: cart.items, total: total.toFixed(2), count: cart.items.length });
+    const cart = await Cart.findOne({ user: req.user._id });
+    if (!cart || cart.items.length === 0) return res.json({ items: [], total: '0.00', count: 0 });
+
+    const productIds = cart.items.map(i => i.product);
+    const products = await Product.find({ _id: { $in: productIds } });
+    const productsMap = {};
+    products.forEach(p => { productsMap[p._id.toString()] = p; });
+
+    const items = shapeItems(cart, productsMap);
+    const total = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
+    res.json({ items, total: total.toFixed(2), count: items.length });
   } catch (err) {
     res.status(500).json({ message: 'Server error', error: err.message });
   }
@@ -43,8 +67,8 @@ router.post('/add', auth, async (req, res) => {
   }
 });
 
-// UPDATE QUANTITY
-router.put('/update/:productId', auth, async (req, res) => {
+// UPDATE QUANTITY (frontend calls /cart/update/:id where :id = product_id)
+router.put('/update/:id', auth, async (req, res) => {
   try {
     const { quantity } = req.body;
     if (!quantity || quantity < 1) return res.status(400).json({ message: 'Quantity must be at least 1.' });
@@ -52,7 +76,7 @@ router.put('/update/:productId', auth, async (req, res) => {
     const cart = await Cart.findOne({ user: req.user._id });
     if (!cart) return res.status(404).json({ message: 'Cart not found.' });
 
-    const item = cart.items.find(i => i.product.toString() === req.params.productId);
+    const item = cart.items.find(i => i.product.toString() === req.params.id);
     if (!item) return res.status(404).json({ message: 'Item not in cart.' });
 
     item.quantity = parseInt(quantity);
@@ -63,12 +87,12 @@ router.put('/update/:productId', auth, async (req, res) => {
   }
 });
 
-// REMOVE FROM CART
-router.delete('/remove/:productId', auth, async (req, res) => {
+// REMOVE FROM CART (frontend calls /cart/remove/:id where :id = product_id)
+router.delete('/remove/:id', auth, async (req, res) => {
   try {
     const cart = await Cart.findOne({ user: req.user._id });
     if (!cart) return res.status(404).json({ message: 'Cart not found.' });
-    cart.items = cart.items.filter(i => i.product.toString() !== req.params.productId);
+    cart.items = cart.items.filter(i => i.product.toString() !== req.params.id);
     await cart.save();
     res.json({ message: 'Item removed!' });
   } catch (err) {

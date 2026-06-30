@@ -7,13 +7,10 @@ const { auth, adminAuth } = require('../middleware/auth');
 // GET ALL PRODUCTS
 router.get('/', async (req, res) => {
   try {
-    const { category, search, sort, limit = 20, page = 1 } = req.query;
+    const { category, search, sort, limit = 100, page = 1 } = req.query;
     const filter = {};
 
-    if (category) {
-      const cat = await Category.findOne({ slug: category });
-      if (cat) filter.category = cat._id;
-    }
+    if (category) filter.category = category;
     if (search) filter.name = { $regex: search, $options: 'i' };
 
     let sortObj = { createdAt: -1 };
@@ -23,11 +20,7 @@ router.get('/', async (req, res) => {
 
     const skip = (parseInt(page) - 1) * parseInt(limit);
     const total = await Product.countDocuments(filter);
-    const products = await Product.find(filter)
-      .populate('category', 'name slug')
-      .sort(sortObj)
-      .skip(skip)
-      .limit(parseInt(limit));
+    const products = await Product.find(filter).sort(sortObj).skip(skip).limit(parseInt(limit));
 
     res.json({ products, total, page: parseInt(page), pages: Math.ceil(total / limit) });
   } catch (err) {
@@ -38,7 +31,7 @@ router.get('/', async (req, res) => {
 // GET FEATURED PRODUCTS
 router.get('/featured', async (req, res) => {
   try {
-    const products = await Product.find({ featured: true }).populate('category', 'name slug').limit(8);
+    const products = await Product.find({ featured: true }).limit(8);
     res.json(products);
   } catch (err) {
     res.status(500).json({ message: 'Server error', error: err.message });
@@ -58,7 +51,7 @@ router.get('/categories/all', async (req, res) => {
 // GET SINGLE PRODUCT
 router.get('/:id', async (req, res) => {
   try {
-    const product = await Product.findById(req.params.id).populate('category', 'name slug');
+    const product = await Product.findById(req.params.id);
     if (!product) return res.status(404).json({ message: 'Product not found.' });
     res.json(product);
   } catch (err) {
@@ -69,9 +62,12 @@ router.get('/:id', async (req, res) => {
 // ADD PRODUCT (Admin)
 router.post('/', adminAuth, async (req, res) => {
   try {
-    const { name, description, price, image, category, stock, rating, reviews, featured } = req.body;
+    const { name, description, price, old_price, image, category, brand, badge, stock, rating, reviews, featured } = req.body;
     if (!name || !price) return res.status(400).json({ message: 'Name and price are required.' });
-    const product = await Product.create({ name, description, price, image, category, stock, rating, reviews, featured });
+    const product = await Product.create({
+      name, description, price, old_price, image, category,
+      category_name: category, brand, badge, stock, rating, reviews, featured
+    });
     res.status(201).json({ message: 'Product added!', product });
   } catch (err) {
     res.status(500).json({ message: 'Server error', error: err.message });
@@ -81,7 +77,9 @@ router.post('/', adminAuth, async (req, res) => {
 // UPDATE PRODUCT (Admin)
 router.put('/:id', adminAuth, async (req, res) => {
   try {
-    const product = await Product.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const body = { ...req.body };
+    if (body.category) body.category_name = body.category;
+    const product = await Product.findByIdAndUpdate(req.params.id, body, { new: true });
     if (!product) return res.status(404).json({ message: 'Product not found.' });
     res.json({ message: 'Product updated!', product });
   } catch (err) {

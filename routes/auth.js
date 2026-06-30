@@ -7,7 +7,21 @@ const { auth } = require('../middleware/auth');
 
 const sign = (id) => jwt.sign({ id }, process.env.JWT_SECRET || 'shopire_secret_key', { expiresIn: '7d' });
 
-// Register
+// Register (frontend calls /auth/signup)
+router.post('/signup', async (req, res) => {
+  try {
+    const { name, email, password } = req.body;
+    if (!name || !email || !password) return res.status(400).json({ message: 'All fields required.' });
+    if (await User.findOne({ email })) return res.status(400).json({ message: 'Email already registered.' });
+    const hashed = await bcrypt.hash(password, 12);
+    const user = await User.create({ name, email, password: hashed });
+    res.status(201).json({ token: sign(user._id), user: { id: user._id, name: user.name, email: user.email, role: user.role } });
+  } catch (err) {
+    res.status(500).json({ message: 'Server error', error: err.message });
+  }
+});
+
+// Register (kept for backward compatibility)
 router.post('/register', async (req, res) => {
   try {
     const { name, email, password } = req.body;
